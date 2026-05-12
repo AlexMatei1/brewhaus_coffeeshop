@@ -1,0 +1,102 @@
+AI RECOMMENDATION PIPELINE
+==========================
+Brewhaus · Ice Legends Enterprises
+
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 1: QUIZ                           Model: claude-haiku-4-5     │
+│                                         Latency target: < 800ms     │
+│  User answers 5 adaptive questions                                  │
+│  ─────────────────────────────────────────────────────────────────  │
+│  Q1: Brew method     → affects recipe recommendations               │
+│  Q2: Flavour prefs   → core taste vector direction                  │
+│  Q3: Milk/black      → roast level bias                             │
+│  Q4: Time of day     → intensity preferences                        │
+│  Q5: Experience      → complexity tolerance                         │
+│                                         ↓                           │
+│  Claude Haiku output:                                               │
+│  {                                                                  │
+│    flavorNotes:    ["blueberry", "jasmine", "citrus"],              │
+│    roastPreference: "light",                                        │
+│    brewMethod:     "V60 pour-over",                                 │
+│    adventureLevel: "enthusiast",                                    │
+│    summary:        "Bright, fruity, floral coffee lover"            │
+│  }                                                                  │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 2: EMBED                    Model: text-embedding-3-small     │
+│                                   Dimensions: 1536                  │
+│                                   Latency: < 200ms                  │
+│                                                                     │
+│  Input text:                                                        │
+│  "Flavor preferences: blueberry, jasmine, citrus.                   │
+│   Roast: light. Brew method: V60 pour-over.                         │
+│   Experience: enthusiast. Bright, fruity, floral coffee lover."     │
+│                                                                     │
+│  Output: [0.021, -0.045, 0.183, ... ] (1536 floats)                │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 3: STORE                              PostgreSQL + pgvector   │
+│                                                                     │
+│  INSERT INTO taste_profiles                                         │
+│    (user_id, answers, flavor_notes, roast_pref, embedding)          │
+│  VALUES ($userId, $answers, $notes, 'light', $vector::vector)       │
+│  ON CONFLICT (user_id) DO UPDATE ...                                │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 4: COSINE SEARCH                          pgvector <=> op     │
+│                                                 Latency: < 50ms     │
+│                                                                     │
+│  SELECT id, name, 1 - (embedding <=> $vector) AS score             │
+│  FROM products                                                      │
+│  WHERE in_stock = TRUE AND category = 'BEANS'                       │
+│  ORDER BY embedding <=> $vector                                     │
+│  LIMIT 20;                                                          │
+│                                                                     │
+│  Returns: 20 products ordered by similarity (0.95 → 0.42)          │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 5: RE-RANK                        Model: claude-sonnet-4-5   │
+│                                         Latency target: < 1.5s      │
+│                                                                     │
+│  Context provided to Claude:                                        │
+│  - 20 candidate products with metadata                              │
+│  - User subscription tier (→ bias rare lots for Collective)         │
+│  - User's last 5 orders (→ avoid recent repeats)                    │
+│  - Current month (→ seasonal preferences, e.g. darker in winter)   │
+│  - Stock levels (→ exclude out-of-stock)                            │
+│                                                                     │
+│  Output: ["id_2", "id_7", "id_1", "id_15", "id_4", "id_9"]        │
+│                                                                     │
+│  Final 4-8 products returned to client                              │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  STEP 6: BREW GUIDE                     Model: claude-sonnet-4-5   │
+│                                         Streamed response           │
+│                                                                     │
+│  For each recommended product, generate a personalised brew guide:  │
+│  "For your Ethiopia Yirgacheffe with your V60, use 15g coffee      │
+│   at 96°C, 250ml water. Bloom 30s with 30ml, then pour in          │
+│   4 intervals over 3 minutes. Expect blueberry clarity..."         │
+│                                                                     │
+│  +50 XP awarded to user on quiz completion                          │
+└─────────────────────────────────────────────────────────────────────┘
+
+FEEDBACK LOOP (Weekly BullMQ Cron)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Product clicked   → mild positive signal to taste profile
+Product added     → strong positive signal
+Product purchased → strongest signal
+Review 5★         → quality signal
+Review 1★         → negative signal — avoid similar
+
+Every Sunday 2am: re-embed active user profiles with accumulated signals

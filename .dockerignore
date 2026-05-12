@@ -1,0 +1,38 @@
+# Environment files
+.env
+.env.*
+
+# Dev dependencies and local build artifacts
+node_modules/
+.next/
+dist/
+out/
+
+# Git
+.git/
+.gitignore
+
+# Docs and spec
+brewhaus-spec/
+README.md
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Worker (built separately)
+worker/
+
+# Docker files (no circular copy)
+docker/
+
+# Test files
+**/*.test.ts
+**/*.spec.ts

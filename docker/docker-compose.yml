@@ -1,0 +1,154 @@
+version: '3.9'
+
+# =============================================================================
+# Brewhaus — Production Docker Compose
+# Ice Legends Enterprises · icelegends.cloud
+# =============================================================================
+# Architecture:
+#   cloudflared → nginx → brewhaus-app
+#                          ├── postgres (pgvector)
+#                          └── redis
+#   worker → redis + postgres (background jobs)
+#
+# Zero host ports exposed. All traffic via Cloudflare Tunnel.
+# =============================================================================
+
+networks:
+  brewhaus-net:
+    driver: bridge
+    name: brewhaus-net
+
+volumes:
+  postgres_data:
+    name: brewhaus-postgres-data
+  redis_data:
+    name: brewhaus-redis-data
+
+services:
+
+  # ─── Next.js Application ────────────────────────────────────────────────────
+  brewhaus-app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: brewhaus-app
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    environment:
+      DATABASE_URL:                   postgresql://brewhaus:${DB_PASS}@postgres:5432/brewhaus_prod
+      REDIS_URL:                      redis://redis:6379
+      NEXTAUTH_SECRET:                ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL:                   https://brewhaus.icelegends.cloud
+      GOOGLE_CLIENT_ID:               ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET:           ${GOOGLE_CLIENT_SECRET}
+      GROQ_API_KEY:                   ${GROQ_API_KEY:-}
+      ANTHROPIC_API_KEY:              ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY:                 ${OPENAI_API_KEY}
+      AI_CHAT_PROVIDER:               ${AI_CHAT_PROVIDER:-}
+      STRIPE_SECRET_KEY:              ${STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET:          ${STRIPE_WEBHOOK_SECRET}
+      STRIPE_PRICE_STARTER:           ${STRIPE_PRICE_STARTER}
+      STRIPE_PRICE_CONNOISSEUR:       ${STRIPE_PRICE_CONNOISSEUR}
+      STRIPE_PRICE_COLLECTIVE:        ${STRIPE_PRICE_COLLECTIVE}
+      RESEND_API_KEY:                 ${RESEND_API_KEY}
+      EMAIL_FROM:                     ${EMAIL_FROM}
+      NEXT_PUBLIC_APP_URL:            https://brewhaus.icelegends.cloud
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY}
+      NODE_ENV:                       production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+  # ─── NGINX Reverse Proxy ────────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: brewhaus-nginx
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      brewhaus-app:
+        condition: service_healthy
+
+  # ─── Cloudflare Tunnel (ZERO exposed host ports) ────────────────────────────
+  # Start with: docker compose -f docker/docker-compose.yml --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: brewhaus-cloudflared
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN}
+    depends_on:
+      - nginx
+    profiles:
+      - tunnel
+
+  # ─── PostgreSQL 16 + pgvector ───────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: brewhaus-postgres
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    environment:
+      POSTGRES_DB:       brewhaus_prod
+      POSTGRES_USER:     brewhaus
+      POSTGRES_PASSWORD: ${DB_PASS}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brewhaus -d brewhaus_prod"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─── Redis 7 ────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: brewhaus-redis
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Background Worker (BullMQ) ─────────────────────────────────────────────
+  worker:
+    build:
+      context: ../worker
+      dockerfile: Dockerfile
+    container_name: brewhaus-worker
+    restart: unless-stopped
+    networks: [brewhaus-net]
+    environment:
+      REDIS_URL:       redis://redis:6379
+      DATABASE_URL:    postgresql://brewhaus:${DB_PASS}@postgres:5432/brewhaus_prod
+      RESEND_API_KEY:  ${RESEND_API_KEY}
+      EMAIL_FROM:      ${EMAIL_FROM}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy

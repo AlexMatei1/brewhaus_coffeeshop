@@ -1,0 +1,132 @@
+DATABASE ENTITY RELATIONSHIP DIAGRAM
+=====================================
+PostgreSQL 16 + pgvector | Brewhaus
+
+┌─────────────────────────────────────────────────────────────────┐
+│  users                                                          │
+│  ─────────────────────────────────────────────────             │
+│  PK  id              TEXT                                       │
+│      name            TEXT                                       │
+│      email           TEXT UNIQUE                                │
+│      email_verified  TIMESTAMPTZ                                │
+│      image           TEXT                                       │
+│      xp              INTEGER (default 0)                        │
+│      level           TEXT (BRONZE/SILVER/GOLD/PLATINUM/BLACK)   │
+│      created_at      TIMESTAMPTZ                                │
+│      updated_at      TIMESTAMPTZ                                │
+└──────┬──────────────────────────────────────────────────────────┘
+       │
+       ├─────────────────────────────────────────────────────────┐
+       │                                                         │
+       │  ┌──────────────────┐   ┌──────────────────────────┐  │
+       │  │ accounts         │   │ sessions                 │  │
+       │  │ (OAuth providers)│   │ (active sessions)        │  │
+       │  │ ──────────────── │   │ ────────────────────────  │  │
+       │  │ PK id            │   │ PK id                    │  │
+       │  │ FK user_id ──────┘   │ FK user_id ─────────────┘  │
+       │  │    provider          │    session_token            │
+       │  │    provider_acct_id  │    expires                  │
+       │  └──────────────────┘   └──────────────────────────┘  │
+       │                                                         │
+       ├─── orders ──────────────────────────────────────────── │
+       │    ──────────────────────────────────────────────────  │
+       │    PK id | FK user_id | status | total | payment_id    │
+       │    │                                                    │
+       │    └─── order_items ──────────────────────────────────  │
+       │         ────────────────────────────────────────────── │
+       │         PK id | FK order_id | FK product_id            │
+       │                              │  | quantity | price     │
+       │                              │                          │
+       ├─── subscriptions             │                          │
+       │    ─────────────────         │                          │
+       │    PK id | FK user_id        │                          │
+       │    stripe_subscription_id    │                          │
+       │    plan | status             │                          │
+       │    period_start/end          │                          │
+       │                              │                          │
+       ├─── taste_profiles            │                          │
+       │    ──────────────            │                          │
+       │    PK id | FK user_id        │                          │
+       │    answers (JSONB)           │                          │
+       │    flavor_notes (TEXT[])     │                          │
+       │    embedding (vector(1536)) ◀━━━━ pgvector column      │
+       │    roast_pref | brew_method  │                          │
+       │                              │                          │
+       ├─── xp_events                 │                          │
+       │    ─────────                 │                          │
+       │    PK id | FK user_id        │                          │
+       │    amount | reason           │                          │
+       │    created_at                │                          │
+       │                              │                          │
+       ├─── user_badges               │                          │
+       │    ───────────               │                          │
+       │    PK id | FK user_id        │                          │
+       │    FK badge_id ──────────────│── badges                 │
+       │    earned_at                 │   ──────                 │
+       │                              │   PK id                  │
+       │                              │   name | description     │
+       │                              │   icon | xp_required     │
+       │                              │                          │
+       └─── reviews ──────────────────┘                         │
+            ───────                                              │
+            PK id | FK user_id | FK product_id                  │
+            rating (1-5) | body | created_at                    │
+                                                                 │
+┌────────────────────────────────────────────────────────────────┘
+│
+│  products
+│  ────────────────────────────────────────────────────────────
+│  PK  id              TEXT
+│      name            TEXT
+│      slug            TEXT UNIQUE
+│      description     TEXT
+│      price           FLOAT
+│      category        TEXT (BEANS/EQUIPMENT/ACCESSORIES)
+│      origin          TEXT
+│      country         TEXT
+│      region          TEXT
+│      process         TEXT
+│      roast_level     TEXT
+│      altitude        TEXT
+│      harvest         TEXT
+│      varietal        TEXT
+│      cupping_score   FLOAT
+│      flavor_notes    TEXT[]
+│      in_stock        BOOLEAN
+│      stock_count     INTEGER
+│      xp_reward       INTEGER
+│      badge           TEXT
+│      featured        BOOLEAN
+│      embedding       vector(1536) ◀━━━━ pgvector column
+│      created_at      TIMESTAMPTZ
+│      updated_at      TIMESTAMPTZ
+│
+│      ── Indexes ──
+│      embedding  USING ivfflat (vector_cosine_ops, lists=100)
+│      category   (btree)
+│      featured   (btree)
+│      slug       (btree, unique)
+│
+│  cart_items
+│  ────────────────────────────────
+│  PK  id         TEXT
+│      session_id TEXT
+│  FK  product_id → products
+│      quantity   INTEGER
+│      UNIQUE (session_id, product_id)
+└──────────────────────────────────────────────────────────────
+
+KEY RELATIONSHIPS:
+  users 1──∞ orders
+  users 1──∞ xp_events
+  users 1──1 taste_profiles
+  users 1──1 subscriptions
+  users 1──∞ user_badges ∞──1 badges
+  users 1──∞ reviews ∞──1 products
+  orders 1──∞ order_items ∞──1 products
+  products ∞──∞ cart_items (via session_id)
+
+VECTOR SEARCH:
+  taste_profiles.embedding <=> products.embedding
+  Uses cosine distance (pgvector <=> operator)
+  Indexed with IVFFlat for fast approximate nearest-neighbour search

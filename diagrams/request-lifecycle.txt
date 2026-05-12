@@ -1,0 +1,88 @@
+REQUEST LIFECYCLE — Full Stack
+==============================
+brewhaus.icelegends.cloud
+
+USER BROWSER
+    │
+    │ 1. DNS lookup: brewhaus.icelegends.cloud
+    │    → Cloudflare anycast IP (not your server's IP)
+    │
+    ▼
+CLOUDFLARE EDGE
+    │
+    │ 2. TLS 1.3 termination at Cloudflare
+    │ 3. DDoS check (automatic)
+    │ 4. Rate limit check (CF WAF rules)
+    │ 5. Cache check:
+    │    ├─ HIT  → Cloudflare returns cached response instantly
+    │    └─ MISS → forward to tunnel ──────────────────────────┐
+    │                                                          │
+    ▼                                                          │
+CLOUDFLARE TUNNEL (QUIC)                                      │
+    │                                                          │
+    │ Outbound connection from cloudflared container           │
+    │ No inbound ports open on host                            │
+    │                                                          │
+    ▼                                                          │
+DOCKER: cloudflared container                                 │
+    │                                                          │
+    │ Routes to nginx:80 on brewhaus-net                      │
+    │                                                          │
+    ▼                                                          │
+DOCKER: nginx container                                        │
+    │                                                          │
+    │ 6. Check path:                                           │
+    │    ├─ /_next/static/* → serve with immutable cache      │
+    │    │                    Cache-Control: max-age=31536000  │
+    │    ├─ /api/health    → proxy, no logging                │
+    │    └─ /*             → proxy to brewhaus-app:3000       │
+    │                                                          │
+    ▼                                                          │
+DOCKER: brewhaus-app (Next.js 15)                              │
+    │                                                          │
+    │ 7. App Router matches route                              │
+    │                                                          │
+    │ STATIC ROUTE (e.g. /origins):                           │
+    │   → RSC renders server component                         │
+    │   → Returns HTML with React payload                      │
+    │   → Client hydrates (React 19)                           │
+    │                                                          │
+    │ DYNAMIC ROUTE (e.g. /shop):                             │
+    │   → RSC calls tRPC procedure                             │
+    │   → tRPC validates input (Zod)                           │
+    │   → Checks session (NextAuth JWT)                        │
+    │   → Checks rate limit (Redis sliding window)             │
+    │   │                                                      │
+    │   ├──▶ Prisma query → postgres:5432                     │
+    │   │     └─ Returns products                              │
+    │   │                                                      │
+    │   └──▶ Cache check → redis:6379                         │
+    │         ├─ HIT  → return cached data                    │
+    │         └─ MISS → query DB, cache result (5 min TTL)    │
+    │                                                          │
+    │ AI ROUTE (e.g. /quiz submit):                           │
+    │   → tRPC quiz.submit procedure                           │
+    │   → Claude Haiku API call (anthropic.com)                │
+    │   → OpenAI embedding API call                            │
+    │   → pgvector cosine search                               │
+    │   → Claude Sonnet re-rank                                │
+    │   → XP award + BullMQ job dispatch                      │
+    │   → Return recommendations to client                     │
+    │                                                          │
+    ▼                                                          │
+RESPONSE                                                       │
+    │                                                          │
+    │ 8. HTML/JSON response streamed back through:            │
+    │    nginx → cloudflared → Cloudflare edge                │
+    │                                           │              │
+    │    Cloudflare caches if cacheable ────────┘              │
+    │                                                          │
+    ▼                                                          │
+USER BROWSER                                                   │
+    │                                                          │
+    │ 9. React 19 hydrates server-rendered HTML               │
+    │ 10. Zustand stores initialise (cart, XP state)          │
+    │ 11. Client-side navigation is instant (RSC prefetch)    │
+    │                                                          │
+    └──────────────────────────────────────────────────────────┘
+              (cached response returned at step 5)
